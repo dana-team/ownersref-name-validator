@@ -112,6 +112,18 @@ kubectl create ns "$TEST_NS" --dry-run=client -o yaml | kubectl apply -f - >/dev
 kubectl -n "$TEST_NS" create configmap owner-1 --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 OWNER_UID=$(kubectl -n "$TEST_NS" get configmap owner-1 -o jsonpath='{.metadata.uid}')
 
+# Enforcement starts a few seconds after install: the API server loads new
+# policies asynchronously, and kube-proxy programs the webhook Service after
+# the pods are Ready. Wait until a violating request is actually rejected.
+echo "== waiting for enforcement"
+for i in $(seq 60); do
+  if denied_with "$MSG_OWNER" sh -c "$(declare -f cm); cm $TEST_NS ready-probe 'a/b' | kubectl apply --dry-run=server -f -"; then
+    echo "  enforcing after ~$((i*2))s"; break
+  fi
+  [ "$i" -eq 60 ] && { echo "  policy not enforced after 120s"; exit 1; }
+  sleep 2
+done
+
 echo "== restrict-ownerreference-names"
 expect_allowed "valid owner name"               apply_cm "$TEST_NS" good owner-1 "$OWNER_UID"
 expect_denied  "owner name with /"   "$MSG_OWNER" apply_cm "$TEST_NS" slash "p/proxy/leaked"
