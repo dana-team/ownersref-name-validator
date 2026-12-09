@@ -1,0 +1,39 @@
+# Mitigation for CVE-2026-126533.
+#
+# A crafted ownerReferences[].name can redirect the garbage collector's
+# client-go metadata lookup onto a proxy subresource (pods/nodes/services
+# proxy), causing kube-controller-manager to issue requests to
+# attacker-controlled endpoints. A real owner reference always holds an
+# object's metadata.name, which can never contain '/' or '%' or be '.' / '..'.
+#
+# Rollout: deploy the binding with validationActions ["Audit","Warn"] first,
+# confirm no legitimate writes are flagged, then switch to ["Deny"].
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-ownerreference-names
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   ["*"]
+      apiVersions: ["*"]
+      operations:  ["CREATE", "UPDATE"]
+      resources:   ["*"]
+  validations:
+  - expression: >-
+      !has(object.metadata) || !has(object.metadata.ownerReferences) ||
+      object.metadata.ownerReferences.all(o,
+        !o.name.contains('/') && !o.name.contains('%') &&
+        o.name != '.' && o.name != '..')
+    message: "ownerReferences[].name must be a valid object name (no '/', '%', '.', '..')"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-ownerreference-names
+spec:
+  policyName: restrict-ownerreference-names
+  # Start with ["Audit", "Warn"], switch to ["Deny"] once no legitimate
+  # writes are flagged.
+  validationActions: ["Deny"]
