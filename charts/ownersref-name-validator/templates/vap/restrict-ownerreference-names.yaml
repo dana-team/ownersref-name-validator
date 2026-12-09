@@ -1,0 +1,33 @@
+{{- if not .Values.webhook.enabled }}
+# Mitigation for CVE-2026-126533: a crafted ownerReferences[].name can
+# redirect the garbage collector's metadata lookup onto a proxy subresource.
+# A real owner reference always holds an object's metadata.name, which can
+# never contain '/' or '%' or be '.' / '..'.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-ownerreference-names
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   ["*"]
+      apiVersions: ["*"]
+      operations:  ["CREATE", "UPDATE"]
+      resources:   ["*"]
+  validations:
+  - expression: {{ include "orv.cel.ownerRefsValid" . | quote }}
+    message: {{ include "orv.ownerRefMessage" . | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-ownerreference-names
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  policyName: restrict-ownerreference-names
+  validationActions: {{ include "orv.validationActions" .Values.policy.action }}
+{{- end }}

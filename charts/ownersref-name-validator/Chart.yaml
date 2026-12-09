@@ -1,0 +1,14 @@
+apiVersion: v2
+name: ownersref-name-validator
+description: >-
+  Admission mitigation for CVE-2026-126533 (crafted ownerReferences redirecting
+  the garbage collector to proxy subresources). Deploys either
+  ValidatingAdmissionPolicies (Kubernetes 1.30+) or an equivalent validating
+  webhook (older clusters).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.23.0-0"
+home: https://github.com/dana-team/ownersref-name-validator
+sources:
+- https://github.com/dana-team/ownersref-name-validator

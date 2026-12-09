@@ -1,0 +1,15 @@
+{{- if .Values.webhook.enabled }}
+Deployed the validating webhook in {{ .Release.Namespace }} (policy.action={{ .Values.policy.action }}, policy.gcProxyAction={{ .Values.policy.gcProxyAction }}, matchConditions={{ include "orv.matchConditions" . | default "false" }}).
+Routes: restrict-ownerreference-names={{ .Values.webhook.routes.restrictOwnerReferenceNames.enabled }}, deny-garbage-collector-proxy={{ .Values.webhook.routes.denyGarbageCollectorProxy.enabled }}.
+{{- range $name, $r := .Values.webhook.routes }}{{ if not $r.enabled }}
+WARNING: webhook route {{ $name }} is disabled; its policy is not enforced.
+{{- end }}{{ end }}
+cert-manager issues and renews its certificates automatically.
+
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "orv.fullname" . }}
+
+Metrics: port "metrics" (8080) /metrics on each pod, e.g.
+  ownersref_validator_policy_violations_total
+{{- else }}
+Deployed ValidatingAdmissionPolicies restrict-ownerreference-names (policy.action={{ .Values.policy.action }}) and deny-garbage-collector-proxy (policy.gcProxyAction={{ .Values.policy.gcProxyAction }}).
+{{- end }}

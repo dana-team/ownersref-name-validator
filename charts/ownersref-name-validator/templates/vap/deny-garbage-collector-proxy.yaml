@@ -1,0 +1,35 @@
+{{- if not .Values.webhook.enabled }}
+# Defense-in-depth for CVE-2026-126533: the garbage collector never uses proxy
+# subresources, so any CONNECT to pods/services/nodes proxy by its identity is
+# denied.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: deny-garbage-collector-proxy
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   [""]
+      apiVersions: ["v1"]
+      operations:  ["CONNECT"]
+      resources:   ["pods/proxy", "services/proxy", "nodes/proxy"]
+  matchConditions:
+  - name: garbage-collector
+    expression: {{ include "orv.cel.isGC" . | quote }}
+  validations:
+  - expression: "false"
+    message: {{ include "orv.gcProxyMessage" . | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: deny-garbage-collector-proxy
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  policyName: deny-garbage-collector-proxy
+  validationActions: {{ include "orv.validationActions" .Values.policy.gcProxyAction }}
+{{- end }}

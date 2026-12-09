@@ -1,0 +1,158 @@
+# Install into the ownersref-name-validator-system namespace:
+#
+#   helm install ownersref-name-validator charts/ownersref-name-validator \
+#     -n ownersref-name-validator-system --create-namespace [--set webhook.enabled=true]
+
+# Settings shared by both implementations.
+policy:
+  # What to do with a violating request, like VAP validationActions:
+  #   deny  - reject it                                       (["Deny"])
+  #   warn  - admit it, warn the client, add an audit
+  #           annotation                                      (["Audit","Warn"])
+  #   audit - admit it silently, add an audit annotation only (["Audit"])
+  # Webhook mode also logs every violation and counts it in
+  # ownersref_validator_policy_violations_total{action=...}, whatever the action.
+  # Roll out with "audit" or "warn", check nothing legitimate is flagged, then
+  # switch to "deny".
+  #
+  # Action for writes whose ownerReferences[].name contains '/' or '%' or is
+  # '.' / '..'.
+  action: deny
+  # Action for proxy requests from the garbage-collector identities. The GC
+  # never uses proxy subresources, so deny is safe from the start.
+  gcProxyAction: deny
+  # Identities denied CONNECT on pods/services/nodes proxy.
+  gcUsernames:
+  - system:serviceaccount:kube-system:generic-garbage-collector
+  - system:kube-controller-manager
+
+webhook:
+  # false: deploy ValidatingAdmissionPolicies (requires Kubernetes 1.30+).
+  # true:  deploy the validating webhook instead (any Kubernetes >= 1.23;
+  #        requires cert-manager).
+  enabled: false
+
+  image:
+    repository: ghcr.io/dana-team/ownersref-name-validator
+    # Defaults to the chart appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+  # Fixed replica count, used when autoscaling is disabled.
+  replicaCount: 3
+  autoscaling:
+    # Requires metrics-server.
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 20
+    targetCPUUtilizationPercentage: 60
+  podDisruptionBudget:
+    enabled: true
+    maxUnavailable: 1
+
+  # Turn off a single webhook route without uninstalling the other, e.g. if
+  # the webhook cannot keep up with the load. The API server then stops
+  # calling that route and its policy is NOT enforced. restrictOwnerReferenceNames
+  # is the heavy one (every CREATE/UPDATE without matchConditions);
+  # denyGarbageCollectorProxy only sees proxy CONNECTs.
+  routes:
+    restrictOwnerReferenceNames:
+      enabled: true
+    denyGarbageCollectorProxy:
+      enabled: true
+
+  # matchConditions let the API server skip the webhook call in-process
+  # unless a request actually violates the policy (owner references) or comes
+  # from a GC identity (proxy). Normal traffic never reaches the webhook, and
+  # a webhook outage only affects requests that would be denied anyway.
+  # auto: enabled on Kubernetes 1.28+ (beta, on by default; GA in 1.30).
+  matchConditions: auto # auto | true | false
+
+  # Cluster-scoped resources the owner-reference webhook checks when
+  # matchConditions are off (Kubernetes <= 1.27, or matchConditions: false).
+  # All namespaced resources (including CRDs) are always checked.
+  #
+  # Without matchConditions the API server sends every matching request to the
+  # webhook, and a "*" rule would also match cluster-scoped virtual resources
+  # such as SubjectAccessReview and TokenReview. With failurePolicy Fail, a
+  # webhook outage would then break authorization cluster-wide (kubelet
+  # logs/exec, aggregated APIs, cert-manager's approver - which would also stop
+  # the webhook's own certificate from being issued). Cluster-scoped resources
+  # are therefore listed explicitly: add your cluster-scoped CRDs here.
+  # nodes, persistentvolumes and volumeattachments are left out on purpose:
+  # kubelets, provisioners and the attach/detach controller write them
+  # continuously (an outage would stop node registration and volume
+  # attach/provisioning), and creating them already needs node or admin
+  # credentials.
+  # With matchConditions (1.28+) every resource is checked and this is unused.
+  clusterScopedResources:
+  - apiGroup: ""
+    resources: ["namespaces"]
+  - apiGroup: rbac.authorization.k8s.io
+    resources: ["clusterroles", "clusterrolebindings"]
+  - apiGroup: apiextensions.k8s.io
+    resources: ["customresourcedefinitions"]
+  - apiGroup: certificates.k8s.io
+    resources: ["certificatesigningrequests"]
+  - apiGroup: storage.k8s.io
+    resources: ["storageclasses"]
+  - apiGroup: scheduling.k8s.io
+    resources: ["priorityclasses"]
+  - apiGroup: networking.k8s.io
+    resources: ["ingressclasses"]
+  - apiGroup: node.k8s.io
+    resources: ["runtimeclasses"]
+
+  failurePolicy: Fail
+  timeoutSeconds: 5
+  # Namespaces whose objects skip the owner-reference webhook, in addition to
+  # the release namespace (always excluded so the webhook can never block its
+  # own pods). kube-node-lease holds node heartbeats; with failurePolicy Fail
+  # an outage there would mark every node NotReady. Writing to kube-system
+  # already needs cluster-admin level access. The proxy webhook has no
+  # namespace exclusions.
+  excludedNamespaces:
+  - kube-system
+  - kube-node-lease
+
+  # cert-manager issues a CA and a serving certificate signed by it. The CA is
+  # what the API server trusts (caBundle, injected by cert-manager), so
+  # serving-certificate renewals never change the caBundle; the webhook
+  # hot-reloads the renewed key pair without restarting.
+  certificates:
+    caDuration: 87600h  # 10y
+    duration: 2160h     # 90d
+    renewBefore: 720h   # renewed every 60d
+
+  # Close keep-alive connections older than this so the API server's load
+  # spreads to new replicas (0 disables).
+  maxConnectionAge: 2m
+  logLevel: info
+
+  metrics:
+    serviceMonitor:
+      # Requires the Prometheus Operator CRDs.
+      enabled: false
+      interval: 30s
+      labels: {}
+
+  # failurePolicy is Fail: keep the webhook running under node pressure.
+  priorityClassName: system-cluster-critical
+  # No CPU limit: CFS throttling adds directly to API server latency.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # Defaults to spreading replicas across zones and nodes.
+  topologySpreadConstraints: []
+
+nameOverride: ""
+fullnameOverride: ""

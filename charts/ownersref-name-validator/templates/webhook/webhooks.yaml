@@ -1,0 +1,118 @@
+{{- if .Values.webhook.enabled }}
+{{- $mc := include "orv.matchConditions" . }}
+{{- $excluded := uniq (prepend .Values.webhook.excludedNamespaces .Release.Namespace) }}
+{{- $inject := printf "%s/%s" .Release.Namespace (include "orv.servingCertName" .) }}
+{{- $orRoute := .Values.webhook.routes.restrictOwnerReferenceNames.enabled }}
+{{- $gcRoute := .Values.webhook.routes.denyGarbageCollectorProxy.enabled }}
+{{- /*
+A disabled route keeps its configuration with empty rules (matches nothing)
+instead of being deleted: re-enabling it then never re-creates the object,
+so the caBundle cert-manager injected is never missing and the route never
+fails closed on TLS. Works the same with helm and with ArgoCD.
+The sync-wave makes ArgoCD apply the configurations only after the webhook
+Deployment is healthy (helm ignores it).
+*/}}
+# Webhook equivalent of the restrict-ownerreference-names VAP. Matches every
+# CREATE/UPDATE and fails closed. namespaceSelector matches the admitted
+# object's namespace and never applies to cluster-scoped objects.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: restrict-ownerreference-names
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ $inject }}
+    argocd.argoproj.io/sync-wave: "1"
+webhooks:
+- name: restrict-ownerreference-names.ownersref-name-validator.dana.io
+  admissionReviewVersions: ["v1"]
+  sideEffects: None
+  failurePolicy: {{ .Values.webhook.failurePolicy }}
+  matchPolicy: Equivalent
+  timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+  clientConfig:
+    service:
+      namespace: {{ .Release.Namespace }}
+      name: {{ include "orv.serviceName" . }}
+      path: /validate-ownerreference-names
+      port: 443
+  {{- if and $orRoute $mc }}
+  rules:
+  - apiGroups:   ["*"]
+    apiVersions: ["*"]
+    operations:  ["CREATE", "UPDATE"]
+    resources:   ["*"]
+    scope: "*"
+  {{- else if $orRoute }}
+  # Without matchConditions, check every namespaced resource plus only the listed
+  # cluster-scoped ones (see webhook.clusterScopedResources in values.yaml).
+  rules:
+  - apiGroups:   ["*"]
+    apiVersions: ["*"]
+    operations:  ["CREATE", "UPDATE"]
+    resources:   ["*"]
+    scope: Namespaced
+  {{- range .Values.webhook.clusterScopedResources }}
+  - apiGroups:   [{{ .apiGroup | quote }}]
+    apiVersions: ["*"]
+    operations:  ["CREATE", "UPDATE"]
+    resources:   {{ toJson .resources }}
+    scope: Cluster
+  {{- end }}
+  {{- else }}
+  # Route disabled (webhook.routes.restrictOwnerReferenceNames.enabled=false).
+  rules: []
+  {{- end }}
+  namespaceSelector:
+    matchExpressions:
+    - key: kubernetes.io/metadata.name
+      operator: NotIn
+      values:
+      {{- toYaml $excluded | nindent 6 }}
+  {{- if $mc }}
+  matchConditions:
+  - name: has-invalid-ownerreference-name
+    expression: {{ printf "!(%s)" (include "orv.cel.ownerRefsValid" .) | quote }}
+  {{- end }}
+---
+# Webhook equivalent of the deny-garbage-collector-proxy VAP. No
+# namespaceSelector: a GC proxy into any namespace is caught.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: deny-garbage-collector-proxy
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ $inject }}
+    argocd.argoproj.io/sync-wave: "1"
+webhooks:
+- name: deny-garbage-collector-proxy.ownersref-name-validator.dana.io
+  admissionReviewVersions: ["v1"]
+  sideEffects: None
+  failurePolicy: {{ .Values.webhook.failurePolicy }}
+  matchPolicy: Equivalent
+  timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+  clientConfig:
+    service:
+      namespace: {{ .Release.Namespace }}
+      name: {{ include "orv.serviceName" . }}
+      path: /deny-garbage-collector-proxy
+      port: 443
+  {{- if $gcRoute }}
+  rules:
+  - apiGroups:   [""]
+    apiVersions: ["v1"]
+    operations:  ["CONNECT"]
+    resources:   ["pods/proxy", "services/proxy", "nodes/proxy"]
+  {{- else }}
+  # Route disabled (webhook.routes.denyGarbageCollectorProxy.enabled=false).
+  rules: []
+  {{- end }}
+  {{- if $mc }}
+  matchConditions:
+  - name: garbage-collector
+    expression: {{ include "orv.cel.isGC" . | quote }}
+  {{- end }}
+{{- end }}

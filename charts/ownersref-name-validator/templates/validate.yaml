@@ -1,0 +1,16 @@
+{{- $actions := list "deny" "warn" "audit" }}
+{{- if not (has .Values.policy.action $actions) }}
+{{- fail (printf "policy.action must be deny, warn or audit, got %q" .Values.policy.action) }}
+{{- end }}
+{{- if not (has .Values.policy.gcProxyAction $actions) }}
+{{- fail (printf "policy.gcProxyAction must be deny, warn or audit, got %q" .Values.policy.gcProxyAction) }}
+{{- end }}
+{{- if empty .Values.policy.gcUsernames }}
+{{- fail "policy.gcUsernames must not be empty" }}
+{{- end }}
+{{- if and (not .Values.webhook.enabled) (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
+{{- fail (printf "ValidatingAdmissionPolicy (admissionregistration.k8s.io/v1) requires Kubernetes 1.30+, this cluster is %s: set webhook.enabled=true to deploy the validating webhook instead" .Capabilities.KubeVersion.Version) }}
+{{- end }}
+{{- if and .Values.webhook.enabled (not .Values.webhook.routes.restrictOwnerReferenceNames.enabled) (not .Values.webhook.routes.denyGarbageCollectorProxy.enabled) }}
+{{- fail "both webhook routes are disabled: enable at least one of webhook.routes.*.enabled, or uninstall" }}
+{{- end }}

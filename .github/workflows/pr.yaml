@@ -1,0 +1,126 @@
+name: tests
+on:
+  pull_request:
+    branches:
+      - main
+    types: [opened, reopened, synchronize]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'OWNERS'
+
+jobs:
+  unit-test:
+    name: unit-test
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7.0.1
+
+    - name: Cache Go tools
+      uses: actions/cache@v6
+      with:
+        path: |
+          ./bin
+        key: ${{ runner.os }}-tools-${{ hashFiles('Makefile') }}
+        restore-keys: |
+          ${{ runner.os }}-tools-
+
+    - name: Setup Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+        cache: true
+        cache-dependency-path: go.sum
+
+    - name: Run unit-tests
+      run: make test
+
+  e2e-tests:
+    name: e2e-tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # No matchConditions: every CREATE/UPDATE goes through the webhook.
+          - name: webhook-k8s-1.27
+            webhook: "true"
+            k8s: v1.27.16
+            cert-manager: v1.16.5
+          # matchConditions (the main target for the webhook).
+          - name: webhook-k8s-1.29
+            webhook: "true"
+            k8s: v1.29.14
+            cert-manager: v1.18.6
+          - name: vap-k8s-1.34
+            webhook: "false"
+            k8s: v1.34.11
+            cert-manager: ""
+    env:
+      KIND_VERSION: v0.33.0
+      IMAGE_TAG: test-${{ github.sha }}
+      WEBHOOK: ${{ matrix.webhook }}
+      CERT_MANAGER_VERSION: ${{ matrix.cert-manager }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Docker Buildx
+        if: matrix.webhook == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build ownersref-name-validator image
+        if: matrix.webhook == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: |
+            ownersref-name-validator:${{ env.IMAGE_TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=min
+
+      - name: Start kind cluster
+        uses: container-tools/kind-action@d69143e5f6afa8a8b34d8cdf37044b11d07b7728
+        with:
+          cluster_name: kind
+          version: ${{ env.KIND_VERSION }}
+          node_image: kindest/node:${{ matrix.k8s }}
+          kubectl_version: ${{ matrix.k8s }}
+          registry: false
+
+      - name: Load image into kind cluster
+        if: matrix.webhook == 'true'
+        run: kind load docker-image ownersref-name-validator:${IMAGE_TAG} --name kind
+
+      - name: Setup prerequisites
+        run: make prereq
+
+      - name: Deploy chart to cluster
+        run: make deploy IMG=ownersref-name-validator:${IMAGE_TAG}
+
+      - name: Await webhook to be ready
+        if: matrix.webhook == 'true'
+        uses: jupyterhub/action-k8s-await-workloads@v3
+        with:
+          workloads: ""
+          namespace: "ownersref-name-validator-system"
+          max-restarts: 0
+
+      - name: Run e2e tests
+        run: make test-e2e
+
+      - name: Post-failure diagnostics
+        if: failure()
+        run: |
+          set +e
+          echo "=== ownersref-name-validator-system: pods ==="
+          kubectl -n ownersref-name-validator-system get pods,certificates,events -o wide
+          echo ""
+          echo "=== webhook logs ==="
+          kubectl -n ownersref-name-validator-system logs -l app.kubernetes.io/name=ownersref-name-validator --tail=-1 --prefix 2>/dev/null || true
+          echo ""
+          echo "=== admission configuration ==="
+          kubectl get validatingwebhookconfigurations,validatingadmissionpolicies,validatingadmissionpolicybindings 2>/dev/null || true

@@ -1,0 +1,70 @@
+{{- if .Values.webhook.enabled }}
+{{- $fullname := include "orv.fullname" . }}
+# selfsigned Issuer -> CA Certificate -> CA Issuer -> serving Certificate.
+# caBundle (injected by cert-manager) is the long-lived CA, so it does not
+# change when the serving certificate is renewed.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $fullname }}-selfsigned
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $fullname }}-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: {{ $fullname }}-ca
+  secretName: {{ $fullname }}-ca
+  duration: {{ .Values.webhook.certificates.caDuration }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: Issuer
+    name: {{ $fullname }}-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $fullname }}-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ $fullname }}-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "orv.servingCertName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  secretName: {{ $fullname }}-tls
+  dnsNames:
+  - {{ include "orv.serviceName" . }}.{{ .Release.Namespace }}.svc
+  - {{ include "orv.serviceName" . }}.{{ .Release.Namespace }}.svc.cluster.local
+  duration: {{ .Values.webhook.certificates.duration }}
+  renewBefore: {{ .Values.webhook.certificates.renewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+  - server auth
+  - digital signature
+  issuerRef:
+    kind: Issuer
+    name: {{ $fullname }}-ca
+{{- end }}

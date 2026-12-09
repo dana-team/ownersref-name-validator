@@ -1,0 +1,14 @@
+{{- if and .Values.webhook.enabled .Values.webhook.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "orv.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orv.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.webhook.podDisruptionBudget.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "orv.selectorLabels" . | nindent 6 }}
+{{- end }}
