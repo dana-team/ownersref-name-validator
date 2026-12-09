@@ -191,4 +191,3 @@ make prereq deploy test-e2e IMG=... [WEBHOOK=false]  # what CI runs
 ```
 
 CI runs the e2e suite on kind for webhook mode on Kubernetes 1.27 (no matchConditions) and 1.29, and VAP mode on 1.34. The suite covers both policies, deny/warn/audit, metrics, route toggles, a full webhook outage (fail-closed, authorization unaffected, recovery), and a forced certificate renewal under load.
-```
